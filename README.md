@@ -111,8 +111,8 @@ projeto-audiopython-db/
 | 0 | Setup inicial (Docker, .env, requirements, README) | Concluída |
 | 1 | Modelo ER (`docs/01_modelo_er.md`) | Concluída |
 | 2 | Modelo Relacional + Dicionário de Dados | Concluída |
-| 3 | `prisma/schema.prisma` | Pendente |
-| 4 | Migration SQL + DDL + Views | Pendente |
+| 3 | `prisma/schema.prisma` | Concluída |
+| 4 | Migration SQL + DDL + Views | Concluída |
 | 5 | Seeds (`seed.py` + `02_dml_seeds.sql`) | Pendente |
 | 6 | 10 queries SELECT documentadas | Pendente |
 | 7 | Testes (`check_seeds.py`, `run_queries.py`) | Pendente |
