@@ -1,0 +1,15 @@
+# requirements.txt: Dependências Python do projeto AudioPython (banco)
+# Versões fixadas para garantir reprodutibilidade entre os membros da equipe.
+# Python recomendado: 3.12
+
+#prisma Client Python: CLI (migrate, db seed, validate, format) + cliente ORM
+prisma==0.15.0
+
+#driver PostgreSQL dos scripts  
+psycopg[binary]==3.2.3
+
+#carrega o .env nos scripts
+python-dotenv==1.0.1
+
+#formata os resultados
+tabulate==0.9.0

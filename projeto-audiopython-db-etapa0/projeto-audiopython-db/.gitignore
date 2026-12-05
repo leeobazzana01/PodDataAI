@@ -1,0 +1,16 @@
+#variáveis de ambiente
+.env
+
+#ambiente virutal python
+.venv/
+venv/
+
+#cache Python
+__pycache__/
+*.pyc
+
+#so e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

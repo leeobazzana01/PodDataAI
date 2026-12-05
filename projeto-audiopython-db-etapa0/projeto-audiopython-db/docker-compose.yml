@@ -1,0 +1,78 @@
+# =============================================================================
+# docker-compose.yml — Ambiente local do projeto AudioPython (banco de dados)
+# -----------------------------------------------------------------------------
+# Sobe dois serviços:
+#   1. postgres → PostgreSQL 16 (SGBD do projeto — requisito R6 do edital)
+#   2. adminer  → interface web para inspecionar o banco em http://localhost:8080
+#
+# As variáveis ${...} são lidas automaticamente do arquivo .env na raiz do
+# projeto (copie .env.example para .env). Os valores após ":-" são padrões
+# usados caso a variável não exista no .env.
+# =============================================================================
+
+name: audiopython-db
+
+services:
+  # ---------------------------------------------------------------------------
+  # PostgreSQL 16 — imagem oficial (Debian), já inclui as extensões contrib
+  # citext e pgcrypto exigidas pelo projeto.
+  # ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:16
+    container_name: audiopython-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-audiopython}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-audiopython_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-audiopython}
+      # Fuso do sistema operacional do container (logs e utilitários)
+      TZ: America/Sao_Paulo
+      # Fuso padrão das sessões psql abertas dentro do container
+      PGTZ: America/Sao_Paulo
+    # Fuso horário do servidor: garante que DATE_TRUNC('month'/'day', ...)
+    # siga o calendário brasileiro (reset do limite no dia 1 e "hoje" do pitch).
+    # Os timestamps continuam armazenados como TIMESTAMPTZ (UTC internamente).
+    command:
+      - postgres
+      - -c
+      - timezone=America/Sao_Paulo
+      - -c
+      - log_timezone=America/Sao_Paulo
+    ports:
+      # porta_no_seu_computador:porta_no_container
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Volume nomeado: os dados sobrevivem a "docker compose down"
+      # (só são apagados com "docker compose down -v")
+      - pgdata:/var/lib/postgresql/data
+      # Pasta sql/ montada somente leitura em /sql dentro do container,
+      # permitindo rodar "psql -f /sql/arquivo.sql" sem psql instalado no host
+      - ./sql:/sql:ro
+    healthcheck:
+      # "$$" escapa o "$" para que a variável seja lida DENTRO do container
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Adminer — cliente web leve para visualizar tabelas, dados e rodar SQL
+  # ---------------------------------------------------------------------------
+  adminer:
+    image: adminer:4
+    container_name: audiopython-adminer
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        # Só sobe depois que o healthcheck do Postgres passar
+        condition: service_healthy
+    environment:
+      # Preenche o campo "Servidor" da tela de login com o nome do serviço
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "${ADMINER_PORT:-8080}:8080"
+
+volumes:
+  # Volume persistente com os arquivos de dados do PostgreSQL
+  pgdata:
