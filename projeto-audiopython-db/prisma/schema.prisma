@@ -1,0 +1,877 @@
+// =============================================================================
+// schema.prisma — Modelo de dados do AudioPython (Prisma Client Python)
+// -----------------------------------------------------------------------------
+// Fonte da verdade da estrutura: docs/02_modelo_relacional.md (Etapa 2).
+// Convenções:
+//   - Models em PascalCase singular, mapeados para tabelas snake_case (@@map).
+//   - Campos em camelCase, mapeados para colunas snake_case (@map).
+//   - PK UUID (gen_random_uuid) nas tabelas transacionais; SERIAL no catálogo.
+//   - Datas em TIMESTAMPTZ(3); dinheiro em centavos (Int).
+//   - onDelete: Restrict nas FKs de negócio; Cascade só em filhas de catálogo
+//     e nas tentativas (apagadas junto com a sessão).
+// O que o Prisma NÃO expressa (CHECKs, UNIQUEs parciais, trigger de updated_at
+// e a view do calendário) é acrescentado à mão no migration.sql (Etapa 4).
+// =============================================================================
+
+generator client {
+  provider                    = "prisma-client-py"
+  // Cliente assíncrono (padrão do Prisma Client Python), usado no prisma/seed.py
+  interface                   = "asyncio"
+  recursive_type_depth        = 5
+  // Decimal (ai_score, ease_factor) é experimental no Prisma Client Python e exige esta flag
+  enable_experimental_decimal = true
+  // Necessário para declarar as extensões citext e pgcrypto no datasource
+  previewFeatures             = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  // Lido do arquivo .env na raiz do projeto
+  url        = env("DATABASE_URL")
+  // citext: e-mail sem distinção de maiúsculas; pgcrypto: gen_random_uuid(), digest(), hmac()
+  extensions = [citext, pgcrypto]
+}
+
+// =============================================================================
+// ENUMS (domínios) — nomes no banco em snake_case via @@map
+// =============================================================================
+
+/// Papéis de acesso. Nome Prisma `RoleCode` para não colidir com o model `UserRole` (tabela user_roles).
+enum RoleCode {
+  /// Administra conteúdo, planos e usuários.
+  admin
+  /// Aluno: ouve áudios e responde flashcards.
+  student
+  /// Atendimento: consulta contas, sem alterar conteúdo.
+  support
+
+  @@map("user_role")
+}
+
+/// Códigos dos planos comerciais.
+enum PlanCode {
+  /// Gratuito: 3 categorias, 10 tentativas/mês.
+  free
+  /// Pago: todo o conteúdo, 300 tentativas/mês.
+  premium
+  /// Pago: todo o conteúdo, ilimitado com API key própria.
+  pro
+
+  @@map("plan_code")
+}
+
+/// Situação da assinatura.
+enum SubscriptionStatus {
+  /// Vigente e em dia.
+  active
+  /// Vigente com pagamento em atraso.
+  past_due
+  /// Encerrada por cancelamento ou troca de plano.
+  canceled
+  /// Encerrada por fim do período sem renovação.
+  expired
+
+  @@map("subscription_status")
+}
+
+/// Situação do pagamento no gateway.
+enum PaymentStatus {
+  /// Cobrança criada, aguardando o gateway.
+  pending
+  /// Pagamento confirmado.
+  paid
+  /// Pagamento recusado.
+  failed
+  /// Pagamento estornado após confirmação.
+  refunded
+
+  @@map("payment_status")
+}
+
+/// Situação de um áudio para um usuário.
+enum ProgressStatus {
+  /// Bloqueado: o áudio anterior ainda não foi concluído.
+  locked
+  /// Desbloqueado, ainda não iniciado.
+  available
+  /// Iniciado, não concluído.
+  in_progress
+  /// Concluído ao menos uma vez.
+  completed
+
+  @@map("progress_status")
+}
+
+/// Etapa da sessão de respostas (correção em lote).
+enum SessionStatus {
+  /// Usuário ainda respondendo os flashcards.
+  in_progress
+  /// Todos respondidos; aguardando correção em lote da IA.
+  pending_review
+  /// IA corrigiu o lote.
+  reviewed
+
+  @@map("session_status")
+}
+
+/// Situação do agendamento de revisão espaçada.
+enum ReviewStatus {
+  /// Em ciclo de revisão.
+  active
+  /// Acertou no intervalo de 30 dias; sai da fila.
+  graduated
+  /// Pausado pelo usuário ou pelo sistema.
+  suspended
+
+  @@map("review_status")
+}
+
+// =============================================================================
+// BLOCO A — IDENTIDADE E ACESSO
+// =============================================================================
+
+/// Pessoa cadastrada no app (aluno, suporte ou administrador).
+/// Regras só em SQL (migration): 7 CHECK — ver docs/02_modelo_relacional.md.
+model User {
+  /// Identificador único do registro.
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Nome completo do usuário.
+  fullName        String    @map("full_name") @db.VarChar(150)
+  /// E-mail de login; comparação sem distinção de maiúsculas.
+  email           String    @unique @db.Citext
+  /// Hash da senha (bcrypt/argon2). A senha nunca é guardada.
+  passwordHash    String    @map("password_hash") @db.VarChar(255)
+  /// Telefone com DDI e DDD, só dígitos (opcional).
+  phone           String?   @db.VarChar(20)
+  /// Data de nascimento (opcional).
+  birthDate       DateTime? @map("birth_date") @db.Date
+  /// HMAC-SHA256 do CPF em hexadecimal (opcional). O CPF nunca é guardado em claro.
+  cpfHash         String?   @unique @map("cpf_hash") @db.Char(64)
+  /// Três últimos dígitos do CPF, para conferência visual.
+  cpfLast3        String?   @map("cpf_last3") @db.Char(3)
+  /// Conta ativa (true) ou desativada (false).
+  isActive        Boolean   @default(true) @map("is_active")
+  /// Quando o e-mail foi confirmado; NULL se ainda não.
+  emailVerifiedAt DateTime? @map("email_verified_at") @db.Timestamptz(3)
+  /// Data/hora do último login.
+  lastLoginAt     DateTime? @map("last_login_at") @db.Timestamptz(3)
+  /// Data/hora de criação do registro.
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  /// Soft delete: quando o usuário foi excluído logicamente; NULL se ativo.
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  // Relações inversas (lado 1)
+  /// Endereços do usuário.
+  addresses         Address[]
+  /// Atribuições de papel.
+  userRoles         UserRole[]
+  /// Sessões (refresh tokens) do usuário.
+  refreshTokens     RefreshToken[]
+  /// Assinaturas (histórico).
+  subscriptions     Subscription[]
+  /// Cartões tokenizados.
+  paymentMethods    PaymentMethod[]
+  /// Registros de progresso.
+  progress          UserProgress[]
+  /// Sessões de escuta.
+  listeningSessions ListeningSession[]
+  /// Sessões de respostas.
+  flashcardSessions FlashcardSession[]
+  /// Tentativas de flashcard do usuário.
+  flashcardAttempts FlashcardAttempt[]
+  /// Agendamentos de revisão.
+  reviewSchedules   ReviewSchedule[]
+  /// Histórico de revisões.
+  reviewLogs        ReviewLog[]
+  /// API keys próprias (plano Pro).
+  apiKeys           UserApiKey[]
+
+  @@map("users")
+}
+
+/// Endereços do usuário (1:N), com no máximo um principal.
+/// Regras só em SQL (migration): 3 CHECK, 1 UNIQUE parcial — ver docs/02_modelo_relacional.md.
+model Address {
+  /// Identificador único do registro.
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário dono do endereço.
+  userId       String   @map("user_id") @db.Uuid
+  /// CEP (só dígitos) ou código postal estrangeiro.
+  cep          String   @db.VarChar(10)
+  /// Logradouro.
+  street       String   @db.VarChar(200)
+  /// Número (aceita `s/n`).
+  number       String   @db.VarChar(20)
+  /// Complemento (opcional).
+  complement   String?  @db.VarChar(100)
+  /// Bairro.
+  neighborhood String   @db.VarChar(100)
+  /// Cidade.
+  city         String   @db.VarChar(100)
+  /// UF (Brasil) ou estado/província.
+  state        String   @db.VarChar(50)
+  /// País no padrão ISO-3166 alfa-2.
+  country      String   @default("BR") @db.Char(2)
+  /// Indica o endereço principal do usuário.
+  isDefault    Boolean  @default(false) @map("is_default")
+  /// Data/hora de criação do registro.
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Índice: Listar endereços do usuário; apoia a FK.
+  @@index([userId])
+  @@map("addresses")
+}
+
+/// Catálogo de papéis de acesso (admin, student, support).
+model Role {
+  /// Identificador numérico do papel.
+  id          Int      @id @default(autoincrement())
+  /// Código do papel (enum).
+  code        RoleCode @unique
+  /// Nome de exibição do papel.
+  name        String   @db.VarChar(50)
+  /// Descrição das permissões do papel.
+  description String?  @db.Text
+  /// Data/hora de criação do registro.
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações inversas (lado 1)
+  /// Atribuições de papel.
+  userRoles UserRole[]
+
+  @@map("roles")
+}
+
+/// Tabela associativa N:N entre usuários e papéis.
+model UserRole {
+  /// Usuário que recebe o papel.
+  userId    String   @map("user_id") @db.Uuid
+  /// Papel atribuído.
+  roleId    Int      @map("role_id")
+  /// Data/hora de criação do registro.
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK role_id → roles.id (ON DELETE RESTRICT)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@id([userId, roleId])
+  // Índice: Listar usuários de um papel; apoia a FK (a PK já cobre `user_id`).
+  @@index([roleId])
+  @@map("user_roles")
+}
+
+/// Tokens de renovação de sessão; guarda-se apenas o hash.
+/// Regras só em SQL (migration): 2 CHECK — ver docs/02_modelo_relacional.md.
+model RefreshToken {
+  /// Identificador único do registro.
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário dono da sessão.
+  userId    String    @map("user_id") @db.Uuid
+  /// SHA-256 do refresh token em hexadecimal.
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  /// Data/hora de expiração do token.
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  /// Quando o token foi revogado (logout); NULL se válido.
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  /// Data/hora de criação do registro.
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Índice: Listar/revogar sessões do usuário; apoia a FK.
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+// =============================================================================
+// BLOCO B — COMERCIAL
+// =============================================================================
+
+/// Catálogo de planos comerciais (Free, Premium, Pro).
+/// Regras só em SQL (migration): 5 CHECK — ver docs/02_modelo_relacional.md.
+model Plan {
+  /// Identificador numérico do plano.
+  id              Int      @id @default(autoincrement())
+  /// Código do plano (enum).
+  code            PlanCode @unique
+  /// Nome comercial do plano.
+  name            String   @db.VarChar(50)
+  /// Preço por ciclo, em centavos.
+  priceCents      Int      @default(0) @map("price_cents")
+  /// Moeda no padrão ISO-4217.
+  currency        String   @default("BRL") @db.Char(3)
+  /// Ciclo de cobrança.
+  cycle           String   @default("monthly") @db.VarChar(10)
+  /// Tentativas de flashcard por mês; NULL = ilimitado.
+  flashcardLimit  Int?     @map("flashcard_limit")
+  /// Acesso a todas as categorias (true) ou só às gratuitas.
+  hasFullContent  Boolean  @default(false) @map("has_full_content")
+  /// Permite cadastrar API key própria de IA.
+  allowsOwnApiKey Boolean  @default(false) @map("allows_own_api_key")
+  /// Plano disponível para venda.
+  isActive        Boolean  @default(true) @map("is_active")
+  /// Data/hora de criação do registro.
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações inversas (lado 1)
+  /// Assinaturas (histórico).
+  subscriptions Subscription[]
+
+  @@map("plans")
+}
+
+/// Histórico de assinaturas; troca de plano = novo registro + `ended_at` no anterior.
+/// Regras só em SQL (migration): 2 CHECK, 1 UNIQUE parcial — ver docs/02_modelo_relacional.md.
+model Subscription {
+  /// Identificador único do registro.
+  id        String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário assinante.
+  userId    String             @map("user_id") @db.Uuid
+  /// Plano contratado.
+  planId    Int                @map("plan_id")
+  /// Situação da assinatura (enum).
+  status    SubscriptionStatus @default(active)
+  /// Início da vigência.
+  startedAt DateTime           @default(now()) @map("started_at") @db.Timestamptz(3)
+  /// Fim da vigência; NULL enquanto vigente.
+  endedAt   DateTime?          @map("ended_at") @db.Timestamptz(3)
+  /// Data/hora de criação do registro.
+  createdAt DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  /// Soft delete: quando a assinatura foi excluído logicamente; NULL se ativo.
+  deletedAt DateTime?          @map("deleted_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK plan_id → plans.id (ON DELETE RESTRICT)
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Relações inversas (lado 1)
+  /// Pagamentos desta assinatura.
+  payments Payment[]
+
+  // Índice: Histórico de assinaturas do usuário (Q1); apoia a FK.
+  @@index([userId])
+  // Índice: Assinantes por plano (Q4); apoia a FK.
+  @@index([planId])
+  @@map("subscriptions")
+}
+
+/// Cartões tokenizados pelo gateway (stub). Sem PAN e sem CVV.
+/// Regras só em SQL (migration): 5 CHECK, 1 UNIQUE parcial — ver docs/02_modelo_relacional.md.
+model PaymentMethod {
+  /// Identificador único do registro.
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Titular do meio de pagamento.
+  userId            String   @map("user_id") @db.Uuid
+  /// Gateway que emitiu o token (stub no projeto).
+  gateway           String   @default("fakepay") @db.VarChar(30)
+  /// Identificador do cliente no gateway.
+  gatewayCustomerId String   @map("gateway_customer_id") @db.VarChar(100)
+  /// Token do cartão emitido pelo gateway; substitui o número do cartão.
+  cardToken         String   @unique @map("card_token") @db.VarChar(100)
+  /// Bandeira do cartão.
+  brand             String   @db.VarChar(20)
+  /// Quatro últimos dígitos do cartão.
+  last4             String   @db.Char(4)
+  /// Mês de validade.
+  expMonth          Int      @map("exp_month") @db.SmallInt
+  /// Ano de validade (4 dígitos).
+  expYear           Int      @map("exp_year") @db.SmallInt
+  /// Meio de pagamento principal do usuário.
+  isDefault         Boolean  @default(false) @map("is_default")
+  /// Data/hora de criação do registro.
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Índice: Listar cartões do usuário; apoia a FK.
+  @@index([userId])
+  @@map("payment_methods")
+}
+
+/// Cobranças de uma assinatura paga.
+/// Regras só em SQL (migration): 2 CHECK — ver docs/02_modelo_relacional.md.
+model Payment {
+  /// Identificador único do registro.
+  id               String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Assinatura cobrada.
+  subscriptionId   String        @map("subscription_id") @db.Uuid
+  /// Valor cobrado, em centavos.
+  amountCents      Int           @map("amount_cents")
+  /// Situação do pagamento (enum).
+  status           PaymentStatus @default(pending)
+  /// Confirmação do pagamento; NULL se não pago.
+  paidAt           DateTime?     @map("paid_at") @db.Timestamptz(3)
+  /// Identificador da transação no gateway.
+  gatewayPaymentId String        @unique @map("gateway_payment_id") @db.VarChar(100)
+  /// Data/hora de criação do registro.
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt        DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK subscription_id → subscriptions.id (ON DELETE RESTRICT)
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Índice: Pagamentos da assinatura; apoia a FK.
+  @@index([subscriptionId])
+  // Índice: Faturamento mensal por `DATE_TRUNC('month', paid_at)` (Q4).
+  @@index([paidAt])
+  @@map("payments")
+}
+
+// =============================================================================
+// BLOCO C — CATÁLOGO DE CONTEÚDO
+// =============================================================================
+
+/// As 9 trilhas de estudo do catálogo.
+/// Regras só em SQL (migration): 2 CHECK — ver docs/02_modelo_relacional.md.
+model Category {
+  /// Identificador numérico da categoria.
+  id          Int      @id @default(autoincrement())
+  /// Nome exibido da categoria.
+  name        String   @unique @db.VarChar(100)
+  /// Identificador amigável para URLs.
+  slug        String   @unique @db.VarChar(100)
+  /// Descrição da trilha.
+  description String?  @db.Text
+  /// Liberada no plano Free (3 categorias).
+  isFree      Boolean  @default(false) @map("is_free")
+  /// Posição de exibição no app.
+  orderIndex  Int      @unique @map("order_index")
+  /// Data/hora de criação do registro.
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações inversas (lado 1)
+  /// Seções da categoria.
+  sections Section[]
+
+  @@map("categories")
+}
+
+/// Módulos dentro de uma categoria.
+/// Regras só em SQL (migration): 1 CHECK — ver docs/02_modelo_relacional.md.
+model Section {
+  /// Identificador numérico da seção.
+  id          Int      @id @default(autoincrement())
+  /// Categoria a que a seção pertence.
+  categoryId  Int      @map("category_id")
+  /// Nome exibido da seção.
+  name        String   @db.VarChar(150)
+  /// Descrição da seção.
+  description String?  @db.Text
+  /// Posição dentro da categoria.
+  orderIndex  Int      @map("order_index")
+  /// Data/hora de criação do registro.
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK category_id → categories.id (ON DELETE CASCADE)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // Relações inversas (lado 1)
+  /// Áudios da seção.
+  audioContents AudioContent[]
+
+  @@unique([categoryId, orderIndex])
+  @@map("sections")
+}
+
+/// Episódios de áudio; unidade de progresso do aluno.
+/// Regras só em SQL (migration): 4 CHECK — ver docs/02_modelo_relacional.md.
+model AudioContent {
+  /// Identificador numérico do áudio.
+  id              Int      @id @default(autoincrement())
+  /// Seção a que o áudio pertence.
+  sectionId       Int      @map("section_id")
+  /// Título do episódio.
+  title           String   @db.VarChar(200)
+  /// Resumo do conteúdo.
+  description     String?  @db.Text
+  /// URL do arquivo de áudio na CDN.
+  audioUrl        String   @unique @map("audio_url") @db.VarChar(500)
+  /// Transcrição do áudio (acessibilidade e geração de flashcards).
+  transcriptText  String?  @map("transcript_text") @db.Text
+  /// Duração do áudio em segundos.
+  durationSeconds Int      @map("duration_seconds")
+  /// Posição dentro da seção (define a sequência de desbloqueio).
+  orderIndex      Int      @map("order_index")
+  /// Documentação oficial usada como fonte.
+  sourceDocUrl    String?  @map("source_doc_url") @db.VarChar(500)
+  /// Versão da documentação de origem.
+  sourceVersion   String?  @map("source_version") @db.VarChar(50)
+  /// Áudio de amostra liberado no Free mesmo em categoria paga.
+  isFree          Boolean  @default(false) @map("is_free")
+  /// Data/hora de criação do registro.
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK section_id → sections.id (ON DELETE CASCADE)
+  section Section @relation(fields: [sectionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // Relações inversas (lado 1)
+  /// Flashcards gerados pelo áudio.
+  flashcards        Flashcard[]
+  /// Registros de progresso.
+  progress          UserProgress[]
+  /// Sessões de escuta.
+  listeningSessions ListeningSession[]
+  /// Sessões de respostas.
+  flashcardSessions FlashcardSession[]
+
+  @@unique([sectionId, orderIndex])
+  @@map("audio_contents")
+}
+
+/// Perguntas geradas a partir de um áudio.
+/// Regras só em SQL (migration): 4 CHECK — ver docs/02_modelo_relacional.md.
+model Flashcard {
+  /// Identificador numérico do flashcard.
+  id                 Int      @id @default(autoincrement())
+  /// Áudio que originou o flashcard.
+  audioContentId     Int      @map("audio_content_id")
+  /// Pergunta exibida ao aluno.
+  question           String   @db.Text
+  /// Resposta de referência para a correção da IA.
+  expectedAnswer     String   @map("expected_answer") @db.Text
+  /// Outras formulações aceitas como corretas.
+  alternativeAnswers String[] @default([]) @map("alternative_answers")
+  /// Dificuldade do card.
+  difficulty         Int      @default(2) @db.SmallInt
+  /// Posição do card dentro do áudio.
+  orderIndex         Int      @map("order_index")
+  /// Data/hora de criação do registro.
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK audio_content_id → audio_contents.id (ON DELETE CASCADE)
+  audioContent AudioContent @relation(fields: [audioContentId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // Relações inversas (lado 1)
+  /// Tentativas relacionadas.
+  attempts        FlashcardAttempt[]
+  /// Agendamentos de revisão.
+  reviewSchedules ReviewSchedule[]
+  /// Histórico de revisões.
+  reviewLogs      ReviewLog[]
+
+  @@unique([audioContentId, orderIndex])
+  @@map("flashcards")
+}
+
+// =============================================================================
+// BLOCO D — PROGRESSO DE ESCUTA
+// =============================================================================
+
+/// Situação de cada áudio para cada usuário (desbloqueio sequencial e conclusão).
+/// Regras só em SQL (migration): 2 CHECK — ver docs/02_modelo_relacional.md.
+model UserProgress {
+  /// Identificador único do registro.
+  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário.
+  userId          String         @map("user_id") @db.Uuid
+  /// Áudio acompanhado.
+  audioContentId  Int            @map("audio_content_id")
+  /// Situação do áudio para o usuário (enum).
+  status          ProgressStatus @default(locked)
+  /// Data/hora da PRIMEIRA conclusão; reouvidas não alteram.
+  completedAt     DateTime?      @map("completed_at") @db.Timestamptz(3)
+  /// Maior posição já alcançada no áudio, em segundos.
+  listenedSeconds Int            @default(0) @map("listened_seconds")
+  /// Data/hora de criação do registro.
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt       DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK audio_content_id → audio_contents.id (ON DELETE RESTRICT)
+  audioContent AudioContent @relation(fields: [audioContentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([userId, audioContentId])
+  // Índice: Ranking de áudios mais concluídos (Q10); apoia a FK.
+  @@index([audioContentId])
+  @@map("user_progress")
+}
+
+/// Cada reprodução de um áudio (inclusive reouvidas).
+/// Regras só em SQL (migration): 2 CHECK — ver docs/02_modelo_relacional.md.
+model ListeningSession {
+  /// Identificador único do registro.
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário que ouviu.
+  userId         String    @map("user_id") @db.Uuid
+  /// Áudio reproduzido.
+  audioContentId Int       @map("audio_content_id")
+  /// Início da reprodução.
+  startedAt      DateTime  @default(now()) @map("started_at") @db.Timestamptz(3)
+  /// Fim da reprodução; NULL se interrompida sem registro.
+  endedAt        DateTime? @map("ended_at") @db.Timestamptz(3)
+  /// Segundos efetivamente tocados nesta sessão.
+  secondsPlayed  Int       @default(0) @map("seconds_played")
+  /// Data/hora de criação do registro.
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK audio_content_id → audio_contents.id (ON DELETE RESTRICT)
+  audioContent AudioContent @relation(fields: [audioContentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Índice: Minutos ouvidos por dia no calendário (view / Q8); apoia a FK.
+  @@index([userId, startedAt])
+  // Índice: Apoia a FK.
+  @@index([audioContentId])
+  @@map("listening_sessions")
+}
+
+// =============================================================================
+// BLOCO E — FLASHCARDS (CORREÇÃO EM LOTE)
+// =============================================================================
+
+/// Rodada de respostas a todos os flashcards de um áudio, corrigida em lote pela IA.
+/// Regras só em SQL (migration): 3 CHECK — ver docs/02_modelo_relacional.md.
+model FlashcardSession {
+  /// Identificador único do registro.
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário que respondeu.
+  userId          String        @map("user_id") @db.Uuid
+  /// Áudio cujos flashcards foram respondidos.
+  audioContentId  Int           @map("audio_content_id")
+  /// Etapa da sessão (enum).
+  status          SessionStatus @default(in_progress)
+  /// Início das respostas.
+  startedAt       DateTime      @default(now()) @map("started_at") @db.Timestamptz(3)
+  /// Quando o usuário respondeu todos os cards.
+  completedAt     DateTime?     @map("completed_at") @db.Timestamptz(3)
+  /// Quando a IA terminou a correção do lote.
+  reviewedAt      DateTime?     @map("reviewed_at") @db.Timestamptz(3)
+  /// Modelo de IA que corrigiu o lote.
+  aiModel         String?       @map("ai_model") @db.VarChar(100)
+  /// Feedback geral do lote (resumo, pontos fortes, a revisar).
+  aiFeedbackBatch Json?         @map("ai_feedback_batch") @db.JsonB
+  /// Data/hora de criação do registro.
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt       DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK audio_content_id → audio_contents.id (ON DELETE RESTRICT)
+  audioContent AudioContent @relation(fields: [audioContentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Relações inversas (lado 1)
+  /// Tentativas relacionadas.
+  attempts FlashcardAttempt[]
+
+  // Índice: Sessões do usuário por áudio; apoia a FK.
+  @@index([userId, audioContentId])
+  // Índice: Apoia a FK.
+  @@index([audioContentId])
+  @@map("flashcard_sessions")
+}
+
+/// Resposta de texto a um flashcard dentro de uma sessão; cada registro consome 1 crédito.
+/// Regras só em SQL (migration): 3 CHECK — ver docs/02_modelo_relacional.md.
+model FlashcardAttempt {
+  /// Identificador único do registro.
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário que respondeu (repetido da sessão para contar créditos sem JOIN).
+  userId       String   @map("user_id") @db.Uuid
+  /// Sessão de respostas a que a tentativa pertence.
+  sessionId    String   @map("session_id") @db.Uuid
+  /// Flashcard respondido.
+  flashcardId  Int      @map("flashcard_id")
+  /// Chave própria usada na correção (Pro); NULL = chave da plataforma.
+  apiKeyId     String?  @map("api_key_id") @db.Uuid
+  /// Resposta digitada pelo aluno. Áudio do usuário nunca é armazenado.
+  responseText String   @map("response_text") @db.Text
+  /// Feedback da IA para este card; NULL até a correção.
+  aiFeedback   Json?    @map("ai_feedback") @db.JsonB
+  /// Nota atribuída pela IA; NULL até a correção.
+  aiScore      Decimal? @map("ai_score") @db.Decimal(5, 2)
+  /// Modelo de IA que corrigiu.
+  aiModel      String?  @map("ai_model") @db.VarChar(100)
+  /// Resultado da correção; NULL até a IA corrigir.
+  isCorrect    Boolean? @map("is_correct")
+  /// Momento da resposta; base da contagem mensal de créditos.
+  attemptedAt  DateTime @default(now()) @map("attempted_at") @db.Timestamptz(3)
+  /// Data/hora de criação do registro.
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user      User             @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK session_id → flashcard_sessions.id (ON DELETE CASCADE)
+  session   FlashcardSession @relation(fields: [sessionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  /// FK flashcard_id → flashcards.id (ON DELETE RESTRICT)
+  flashcard Flashcard        @relation(fields: [flashcardId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK api_key_id → user_api_keys.id (ON DELETE RESTRICT)
+  apiKey    UserApiKey?      @relation(fields: [apiKeyId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([sessionId, flashcardId])
+  // Índice: Créditos do mês e taxa de acerto (Q5, Q7) e calendário (Q8); apoia a FK.
+  @@index([userId, attemptedAt])
+  // Índice: Taxa de erro por flashcard (Q2); apoia a FK.
+  @@index([flashcardId])
+  // Índice: Apoia a FK.
+  @@index([apiKeyId])
+  @@map("flashcard_attempts")
+}
+
+// =============================================================================
+// BLOCO F — REPETIÇÃO ESPAÇADA
+// =============================================================================
+
+/// Próxima revisão espaçada de cada flashcard para cada usuário.
+/// Regras só em SQL (migration): 4 CHECK — ver docs/02_modelo_relacional.md.
+model ReviewSchedule {
+  /// Identificador único do registro.
+  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário.
+  userId         String       @map("user_id") @db.Uuid
+  /// Flashcard agendado.
+  flashcardId    Int          @map("flashcard_id")
+  /// Intervalo atual em dias.
+  intervalDays   Int          @default(1) @map("interval_days") @db.SmallInt
+  /// Fator de facilidade; fixo em 2.50, informativo (reservado para SM-2).
+  easeFactor     Decimal      @default(2.50) @map("ease_factor") @db.Decimal(4, 2)
+  /// Acertos consecutivos na revisão.
+  repetitions    Int          @default(0)
+  /// Data/hora da próxima revisão.
+  nextReviewAt   DateTime     @map("next_review_at") @db.Timestamptz(3)
+  /// Data/hora da última revisão; NULL se nunca revisado.
+  lastReviewedAt DateTime?    @map("last_reviewed_at") @db.Timestamptz(3)
+  /// Situação do agendamento (enum).
+  status         ReviewStatus @default(active)
+  /// Data/hora de criação do registro.
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt      DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK flashcard_id → flashcards.id (ON DELETE RESTRICT)
+  flashcard Flashcard @relation(fields: [flashcardId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([userId, flashcardId])
+  // Índice: Flashcards pendentes hoje (Q6).
+  @@index([userId, status, nextReviewAt])
+  // Índice: Apoia a FK.
+  @@index([flashcardId])
+  @@map("review_schedules")
+}
+
+/// Histórico imutável de cada revisão espaçada realizada.
+/// Regras só em SQL (migration): 3 CHECK — ver docs/02_modelo_relacional.md.
+model ReviewLog {
+  /// Identificador único do registro.
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário que revisou.
+  userId         String   @map("user_id") @db.Uuid
+  /// Flashcard revisado.
+  flashcardId    Int      @map("flashcard_id")
+  /// Momento da revisão.
+  reviewedAt     DateTime @default(now()) @map("reviewed_at") @db.Timestamptz(3)
+  /// Acertou (true) ou errou (false) na revisão.
+  wasCorrect     Boolean  @map("was_correct")
+  /// Intervalo antes da revisão, em dias.
+  intervalBefore Int      @map("interval_before") @db.SmallInt
+  /// Intervalo depois da revisão, em dias.
+  intervalAfter  Int      @map("interval_after") @db.SmallInt
+  /// Data/hora de criação do registro.
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  /// FK flashcard_id → flashcards.id (ON DELETE RESTRICT)
+  flashcard Flashcard @relation(fields: [flashcardId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Índice: Taxa de erro por usuário e card (priorização); apoia a FK.
+  @@index([userId, flashcardId])
+  // Índice: Apoia a FK.
+  @@index([flashcardId])
+  @@map("review_logs")
+}
+
+// =============================================================================
+// BLOCO G — CHAVES DE API (PLANO PRO)
+// =============================================================================
+
+/// API keys de IA de usuários Pro, cifradas; revogadas, nunca apagadas.
+/// Regras só em SQL (migration): 3 CHECK, 1 UNIQUE parcial — ver docs/02_modelo_relacional.md.
+model UserApiKey {
+  /// Identificador único do registro.
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Usuário Pro dono da chave.
+  userId         String    @map("user_id") @db.Uuid
+  /// Provedor de IA da chave.
+  provider       String    @db.VarChar(30)
+  /// Chave cifrada com AES-GCM (nonce + texto cifrado + tag). A chave de cifra fica fora do banco.
+  encryptedKey   Bytes     @map("encrypted_key")
+  /// Impressão digital (SHA-256 truncado) para identificar a chave sem decifrar.
+  keyFingerprint String    @map("key_fingerprint") @db.VarChar(64)
+  /// Data/hora de criação do registro.
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Data/hora da última alteração (atualizada pelo Prisma e por trigger).
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+  /// Quando a chave foi revogada; NULL se ativa.
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(3)
+
+  // Relações (lado N)
+  /// FK user_id → users.id (ON DELETE RESTRICT)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  // Relações inversas (lado 1)
+  /// Tentativas relacionadas.
+  attempts FlashcardAttempt[]
+
+  @@unique([userId, keyFingerprint])
+  @@map("user_api_keys")
+}
