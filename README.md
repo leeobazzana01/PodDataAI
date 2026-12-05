@@ -113,8 +113,8 @@ projeto-audiopython-db/
 | 2 | Modelo Relacional + Dicionário de Dados | Concluída |
 | 3 | `prisma/schema.prisma` | Concluída |
 | 4 | Migration SQL + DDL + Views | Concluída |
-| 5 | Seeds (`seed.py` + `02_dml_seeds.sql`) | Pendente |
-| 6 | 10 queries SELECT documentadas | Pendente |
+| 5 | Seeds (`seed.py` + `02_dml_seeds.sql`) | Concluída |
+| 6 | 10 queries SELECT documentadas | Concluída |
 | 7 | Testes (`check_seeds.py`, `run_queries.py`) | Pendente |
 | 8 | README final + troubleshooting | Pendente |
 | 9 | Roteiro do pitch | Pendente |
