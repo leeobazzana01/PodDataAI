@@ -108,16 +108,16 @@ projeto-audiopython-db/
 
 | Etapa | Descrição | Status |
 |---|---|---|
-| 0 | Setup inicial (Docker, .env, requirements, README) | ✅ Concluída |
-| 1 | Modelo ER (`docs/01_modelo_er.md`) | ⏳ Pendente |
-| 2 | Modelo Relacional + Dicionário de Dados | ⏳ Pendente |
-| 3 | `prisma/schema.prisma` | ⏳ Pendente |
-| 4 | Migration SQL + DDL + Views | ⏳ Pendente |
-| 5 | Seeds (`seed.py` + `02_dml_seeds.sql`) | ⏳ Pendente |
-| 6 | 10 queries SELECT documentadas | ⏳ Pendente |
-| 7 | Testes (`check_seeds.py`, `run_queries.py`) | ⏳ Pendente |
-| 8 | README final + troubleshooting | ⏳ Pendente |
-| 9 | Roteiro do pitch | ⏳ Pendente |
+| 0 | Setup inicial (Docker, .env, requirements, README) | Concluída |
+| 1 | Modelo ER (`docs/01_modelo_er.md`) | Concluída |
+| 2 | Modelo Relacional + Dicionário de Dados | Concluída |
+| 3 | `prisma/schema.prisma` | Pendente |
+| 4 | Migration SQL + DDL + Views | Pendente |
+| 5 | Seeds (`seed.py` + `02_dml_seeds.sql`) | Pendente |
+| 6 | 10 queries SELECT documentadas | Pendente |
+| 7 | Testes (`check_seeds.py`, `run_queries.py`) | Pendente |
+| 8 | README final + troubleshooting | Pendente |
+| 9 | Roteiro do pitch | Pendente |
 
 ---
 
